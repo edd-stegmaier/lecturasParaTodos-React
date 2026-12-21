@@ -14,9 +14,33 @@ function rutaApp(path) {
 }
 
 describe('recorridos de la biblioteca', () => {
+  let modoCatalogo
+  let modoGraphql
+  let intentosGraphql
+
   beforeEach(() => {
+    modoCatalogo = 'normal'
+    modoGraphql = 'normal'
+    intentosGraphql = 0
+
     cy.intercept('GET', '**/api/generos', { statusCode: 200, body: generos })
     cy.intercept('GET', '**/api/libros*', (request) => {
+      if (modoCatalogo === 'vacio') {
+        request.reply({
+          statusCode: 200,
+          body: [],
+        })
+        return
+      }
+
+      if (modoCatalogo === 'errorREST') {
+        request.reply({
+          statusCode: 500,
+          body: { mensaje: 'Catálogo temporalmente no disponible.' },
+        })
+        return
+      }
+
       const genero = new URL(request.url).searchParams.get('genero')
       const librosFiltrados = genero
         ? catalogo.filter((libro) => libro.genero === genero)
@@ -29,6 +53,31 @@ describe('recorridos de la biblioteca', () => {
     }).as('catalogo')
     cy.intercept('POST', '**/graphql', (request) => {
       const { operationName, variables } = request.body
+
+      if (modoGraphql === 'errorUnaVez') {
+        intentosGraphql += 1
+
+        if (intentosGraphql === 1) {
+          request.reply({
+            statusCode: 200,
+            body: {
+              errors: [
+                {
+                  message:
+                    'ApolloError: Network error: upstream GraphQL service returned HTTP 503.',
+                },
+              ],
+            },
+          })
+          return
+        }
+
+        request.reply({
+          statusCode: 200,
+          body: { data: { libro: obtenerDetalleLibro(variables.id) } },
+        })
+        return
+      }
 
       if (operationName !== 'ObtenerDetalleLibro') {
         request.reply({
@@ -104,36 +153,21 @@ describe('recorridos de la biblioteca', () => {
   })
 
   it('E2E-04: muestra el estado vacío del catálogo', () => {
-    cy.intercept('GET', '**/api/libros*', {
-      statusCode: 200,
-      body: [],
-    }).as('catalogoVacio')
+    modoCatalogo = 'vacio'
     cy.visit('/libros')
 
-    cy.wait('@catalogoVacio')
     cy.contains('[role="status"]', 'No encontramos libros para este filtro.')
       .should('be.visible')
   })
 
   it('E2E-05: permite reintentar después de un error REST', () => {
-    let debeFallar = true
-    cy.intercept('GET', '**/api/libros*', (request) => {
-      if (debeFallar) {
-        request.reply({
-          statusCode: 500,
-          body: { mensaje: 'Catálogo temporalmente no disponible.' },
-        })
-        return
-      }
-
-      request.reply({ statusCode: 200, body: [] })
-    }).as('catalogoConReintento')
+    modoCatalogo = 'errorREST'
     cy.visit('/libros')
 
     cy.contains('[role="alert"]', 'Catálogo temporalmente no disponible.')
       .should('be.visible')
     cy.then(() => {
-      debeFallar = false
+      modoCatalogo = 'vacio'
     })
     cy.get('[data-cy="reintentar-catalogo"]').click()
     cy.contains('[role="status"]', 'No encontramos libros para este filtro.')
@@ -150,30 +184,7 @@ describe('recorridos de la biblioteca', () => {
   })
 
   it('E2E-07: informa un error GraphQL y permite recuperarse', () => {
-    let intentos = 0
-    cy.intercept('POST', '**/graphql', (request) => {
-      intentos += 1
-
-      if (intentos === 1) {
-        request.reply({
-          statusCode: 200,
-          body: {
-            errors: [
-              {
-                message:
-                  'ApolloError: Network error: upstream GraphQL service returned HTTP 503.',
-              },
-            ],
-          },
-        })
-        return
-      }
-
-      request.reply({
-        statusCode: 200,
-        body: { data: { libro: obtenerDetalleLibro('libro-001') } },
-      })
-    })
+    modoGraphql = 'errorUnaVez'
     cy.visit('/libros/libro-001')
 
     cy.contains('[role="alert"]', 'No se pudo cargar el detalle del libro.')
